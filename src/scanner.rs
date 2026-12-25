@@ -601,6 +601,11 @@ pub async fn run_subnet_scan(
                 if let Some(h) = guard.hosts.iter_mut().find(|x| x.ip == ip_str) {
                     if fp.hostname.is_some() { h.hostname = fp.hostname; }
                     if !h.manual_override {
+                        if fp.device_type != crate::models::DeviceType::Unknown {
+                            h.device_type = fp.device_type;
+                        }
+                        if fp.vendor.is_some() { h.vendor = fp.vendor; }
+                        if fp.model.is_some() { h.model = fp.model; }
                         if fp.os_guess.is_some() { h.os_guess = fp.os_guess; }
                         if fp.friendly_name.is_some() { h.friendly_name = fp.friendly_name; }
                         h.confidence = fp.confidence.max(h.confidence);

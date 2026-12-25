@@ -1,0 +1,9 @@
+target/
+data/
+.env
+*.wtrace
+*.wtrace.b64
+*.crt
+*.pem
+*.key
+wiretrace_data.json

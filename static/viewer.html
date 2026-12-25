@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WireTrace — Printable Network Blueprint</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #090C10;
+      color: #F1F5F9;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      padding: 20px;
+      font-size: 13px;
+    }
+    .toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+    .btn {
+      background: #FF5722; color: #fff; border: none; border-radius: 8px;
+      padding: 9px 16px; font-weight: 700; cursor: pointer;
+    }
+    .panel {
+      background: #111622; border: 1px solid #1C2333; border-radius: 12px;
+      padding: 16px; margin-bottom: 16px; page-break-inside: avoid;
+    }
+    h1 { font-size: 20px; }
+    h2 { font-size: 14px; margin-bottom: 10px; color: #38BDF8; text-transform: uppercase; letter-spacing: 0.04em; }
+    .meta { color: #94A3B8; font-size: 12px; margin-top: 4px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { text-align: left; padding: 8px; border-bottom: 1px solid #1E293B; }
+    th { color: #94A3B8; font-weight: 700; }
+    .mono { font-family: Consolas, monospace; }
+    .pill { display: inline-block; padding: 2px 7px; border-radius: 6px; font-size: 11px; background: rgba(56,189,248,0.14); color: #38BDF8; margin: 2px; }
+    .qr-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+    .qr-card { border: 1px dashed #334155; border-radius: 8px; padding: 10px; text-align: center; page-break-inside: avoid; }
+    .qr-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 6px; }
+    .qr-pair svg { width: 100%; height: auto; background: #fff; padding: 4px; border-radius: 4px; }
+    .footer { text-align: center; color: #64748B; font-size: 11px; margin-top: 12px; }
+
+    @media print {
+      @page { size: A4; margin: 12mm; }
+      body { background: #fff; color: #0F172A; padding: 0; }
+      .toolbar { display: none; }
+      .panel { background: #fff; border: 1px solid #CBD5E1; }
+      h2 { color: #0284C7; }
+      th { color: #334155; border-bottom: 1px solid #94A3B8; }
+      td { border-bottom: 1px solid #E2E8F0; }
+      .pill { background: #F1F5F9; color: #0F172A; border: 1px solid #CBD5E1; }
+      svg#map { background: #F8FAFC !important; border: 1px solid #CBD5E1; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <div>
+      <h1>WireTrace Network Blueprint</h1>
+      <div class="meta" id="metaLine"></div>
+    </div>
+    <button class="btn" onclick="window.print()">Print / Save PDF</button>
+  </div>
+
+  <div class="panel">
+    <h2>Top-Down Hierarchy Diagram</h2>
+    <svg id="map" viewBox="0 0 900 320" style="width:100%; height:300px; background:#090C10; border-radius:8px;"></svg>
+  </div>
+
+  <div class="panel">
+    <h2>Host &amp; Custom Port Inventory</h2>
+    <table>
+      <thead><tr><th>IP Address</th><th>Name / Type</th><th>MAC / Vendor</th><th>OS</th><th>Open Ports</th></tr></thead>
+      <tbody id="hostsBody"></tbody>
+    </table>
+  </div>
+
+  <div class="panel">
+    <h2>Cable &amp; Port Schedule (UT683KIT)</h2>
+    <table>
+      <thead><tr><th>Cable ID</th><th>End A (Origin)</th><th>End B (Destination)</th><th>Type / Switch</th><th>Wiremap (1-8+G)</th><th>Status</th></tr></thead>
+      <tbody id="cablesBody"></tbody>
+    </table>
+  </div>
+
+  <div class="panel">
+    <h2>Printable Mini QR Stickers</h2>
+    <div id="qrGrid" class="qr-grid"></div>
+  </div>
+
+  <div class="footer" id="footerLine"></div>
+
+  <script>
+    const DATA = __WIRETRACE_DATA__;
+    const QRS = __WIRETRACE_QRS__;
+    const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    const hosts = DATA.hosts || [];
+    const cables = DATA.cables || [];
+    const customPorts = DATA.custom_ports || [];
+
+    const nowStr = new Date().toLocaleString();
+    document.getElementById('metaLine').textContent = `Subnet: ${DATA.last_subnet || 'LAN'} · ${hosts.length} Hosts · ${cables.length} Cables · Generated ${nowStr}`;
+    document.getElementById('footerLine').textContent = `WireTrace Blueprint · ${DATA.last_subnet || 'LAN'} · ${nowStr}`;
+
+    const gw = hosts.filter(h => h.device_type === 'Router' || h.ip.endsWith('.1'));
+    const infra = hosts.filter(h => ['Switch','Server','NAS'].includes(h.device_type) && !gw.includes(h));
+    const endp = hosts.filter(h => !gw.includes(h) && !infra.includes(h));
+
+    let svgOut = '';
+    const placeRow = (arr, y) => arr.map((h, i) => {
+      const x = 450 + (i - (arr.length - 1) / 2) * Math.min(130, 820 / Math.max(arr.length, 1));
+      return { h, x, y };
+    });
+    const r1 = placeRow(gw.length ? gw : hosts.slice(0, 1), 45);
+    const r2 = placeRow(infra, 150);
+    const r3 = placeRow(endp.slice(0, 12), 255);
+    const hub = r1[0] || { x: 450, y: 45 };
+
+    [...r2, ...r3].forEach(n => {
+      svgOut += `<line x1="${hub.x}" y1="${hub.y}" x2="${n.x}" y2="${n.y}" stroke="#475569" stroke-width="1.3"/>`;
+    });
+    [...r1, ...r2, ...r3].forEach(n => {
+      svgOut += `<rect x="${n.x-44}" y="${n.y-14}" width="88" height="28" rx="6" fill="#1E293B" stroke="#38BDF8" stroke-width="1.4"/>`;
+      svgOut += `<text x="${n.x}" y="${n.y+4}" text-anchor="middle" fill="#F8FAFC" font-family="monospace" font-size="10">${esc(n.h.ip)}</text>`;
+    });
+    document.getElementById('map').innerHTML = svgOut;
+
+    document.getElementById('hostsBody').innerHTML = hosts.map(h => `
+      <tr>
+        <td class="mono">${esc(h.ip)}</td>
+        <td>${esc(h.friendly_name || h.hostname || h.device_type)}</td>
+        <td class="mono">${esc(h.mac || '—')} ${h.vendor ? '(' + esc(h.vendor) + ')' : ''}</td>
+        <td>${esc(h.os_guess || '—')}</td>
+        <td>${(h.ports || []).map(p => `<span class="pill">${p.port} ${esc(p.service)}</span>`).join('')}</td>
+      </tr>
+    `).join('');
+
+    document.getElementById('cablesBody').innerHTML = cables.map(c => `
+      <tr>
+        <td class="mono">${esc(c.cable_code)}</td>
+        <td>${esc(c.origin)}</td>
+        <td>${esc(c.destination)}</td>
+        <td>${esc(c.cable_type)} ${c.switch_port ? '· ' + esc(c.switch_port) : ''}</td>
+        <td class="mono">${(c.wiremap?.pins || []).map((p,i) => p==='pass' ? (i===8?'G':i+1) : 'x').join('')}</td>
+        <td>${esc(c.status)}</td>
+      </tr>
+    `).join('');
+
+    document.getElementById('qrGrid').innerHTML = QRS.map(q => `
+      <div class="qr-card">
+        <strong class="mono">${esc(q.code)}</strong>
+        <div class="qr-pair"><div>${q.svg_a}</div><div>${q.svg_b}</div></div>
+      </div>
+    `).join('');
+  </script>
+</body>
+</html>

@@ -233,6 +233,8 @@
         <div style="font-size:18px; font-weight:800;">Unplug-to-Find Cable Tracer</div>
         <p style="color:var(--sec); font-size:13px;">Enable Trace Mode, then unplug any patch cable. Your phone will flash and vibrate with the exact host &amp; MAC.</p>
         <button id="traceToggleBtn" class="trace-big-btn" onclick="toggleTrace()">Enable Trace Mode</button>
+        <div id="traceHint" class="mono" style="font-size:12px; color:var(--cyan);"></div>
+        <div id="traceFeed" class="mono" style="width:100%; text-align:left; font-size:11.5px; color:var(--sec);"></div>
       </div>
       <div class="card" style="display:flex; flex-direction:column; gap:10px;">
         <strong>Quick QR Sticker</strong>
@@ -588,23 +590,32 @@
     async function wake(mac) { await fetch('/api/wol', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mac }) }); toast('Sent WoL'); }
     async function pulse(ip) { await fetch('/api/pulse', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ip }) }); toast('Sent LED pulse'); }
     async function toggleTrace() {
+      if (!state.hosts.length) {
+        toast('Sweep network first so Trace Mode has hosts to watch');
+        await sweepNow();
+      }
       const j = await (await fetch('/api/trace/toggle', { method: 'POST' })).json();
       state.trace = !!j.enabled;
       const b = document.getElementById('traceToggleBtn');
+      const hint = document.getElementById('traceHint');
       b.classList.toggle('live', state.trace);
       b.textContent = state.trace ? 'TRACE MODE: LIVE (Listening...)' : 'Enable Trace Mode';
+      hint.textContent = state.trace ? `Watching ${state.hosts.length} hosts every 450ms` : '';
       if (state.trace && !state.ws) {
         const p = location.protocol === 'https:' ? 'wss:' : 'ws:';
         state.ws = new WebSocket(`${p}//${location.host}/ws/trace`);
         state.ws.onmessage = ev => {
           try {
             const m = JSON.parse(ev.data);
+            const feed = document.getElementById('traceFeed');
             if (m.event === 'DROP_DETECTED') {
               state.lastDrop = m;
               if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
-              document.getElementById('dropInfo').textContent = `${m.ip} (${m.mac || 'No MAC'}) · ${m.device_type || ''} · ${m.miss_count || 4} misses`;
+              document.getElementById('dropInfo').textContent = `${m.ip} (${m.mac || 'No MAC'}) · ${m.device_type || ''} · ${m.miss_count || 3} misses`;
               document.getElementById('dropFlash').classList.add('open');
+              if (feed) feed.innerHTML = `<div style="color:var(--crimson);">▼ DROP: ${esc(m.ip)} (${esc(m.mac || '')})</div>` + feed.innerHTML;
             } else if (m.event === 'HOST_BACK_ONLINE') {
+              if (feed) feed.innerHTML = `<div style="color:var(--emerald);">▲ UP: ${esc(m.ip)}</div>` + feed.innerHTML;
               if (state.lastDrop && state.lastDrop.ip === m.ip) {
                 document.getElementById('dropFlash').classList.remove('open');
                 toast('Host back online: ' + m.ip);

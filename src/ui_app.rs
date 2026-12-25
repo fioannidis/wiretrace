@@ -671,21 +671,37 @@ impl eframe::App for WireTraceApp {
         }
 
         egui::TopBottomPanel::top("topbar")
-            .exact_height(56.0)
+            .exact_height(58.0)
             .frame(egui::Frame::new().fill(BG_BAR).inner_margin(egui::Margin::symmetric(16, 10)).stroke(Stroke::new(1.0_f32, BORDER_DIV)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("WIRETRACE").strong().size(18.0).color(ACCENT_CYAN));
-                    ui.separator();
+                    let (logo_rect, _) = ui.allocate_exact_size(Vec2::new(26.0, 26.0), Sense::hover());
+                    let lp = ui.painter_at(logo_rect);
+                    lp.rect_filled(logo_rect, 6.0, Color32::from_rgb(20, 28, 42));
+                    lp.line_segment(
+                        [logo_rect.left_top() + Vec2::new(5.0, 6.0), logo_rect.center() + Vec2::new(-2.0, 7.0)],
+                        Stroke::new(2.2_f32, ACCENT_ORANGE),
+                    );
+                    lp.line_segment(
+                        [logo_rect.center() + Vec2::new(-2.0, 7.0), logo_rect.center() + Vec2::new(2.0, -5.0)],
+                        Stroke::new(2.2_f32, ACCENT_ORANGE),
+                    );
+                    lp.line_segment(
+                        [logo_rect.center() + Vec2::new(2.0, -5.0), logo_rect.right_bottom() + Vec2::new(-5.0, -6.0)],
+                        Stroke::new(2.2_f32, ACCENT_CYAN),
+                    );
+                    ui.label(RichText::new("WIRETRACE").strong().size(17.0).color(Color32::WHITE));
+                    ui.label(RichText::new(" v0.2 ").monospace().size(10.0).color(ACCENT_CYAN).background_color(Color32::from_rgb(16, 30, 44)));
+                    ui.add_space(8.0);
                     ui.add(
                         egui::TextEdit::singleline(&mut self.search)
                             .desired_width(240.0)
-                            .hint_text("Filter: type:camera port:443 status:new"),
+                            .hint_text("Search IP, MAC, port, or type:camera"),
                     );
-                    ui.separator();
+                    ui.add_space(4.0);
                     ui.add(
                         egui::TextEdit::singleline(&mut self.subnet_input)
-                            .desired_width(135.0)
+                            .desired_width(132.0)
                             .font(FontId::monospace(12.5)),
                     );
                     if pill_button(ui, "Sweep Network", ACCENT_ORANGE, Color32::WHITE).clicked() {
@@ -737,47 +753,67 @@ impl eframe::App for WireTraceApp {
             });
 
         egui::SidePanel::left("sidebar")
-            .exact_width(214.0)
+            .exact_width(220.0)
             .frame(egui::Frame::new().fill(BG_BAR).inner_margin(egui::Margin::symmetric(12, 14)).stroke(Stroke::new(1.0_f32, BORDER_DIV)))
             .show(ctx, |ui| {
                 let total_ports: usize = self.cached_data.hosts.iter().map(|h| h.ports.len()).sum();
                 let cam_iot_cnt = self.cached_data.hosts.iter().filter(|h| matches!(h.device_type, DeviceType::Camera | DeviceType::SmartHome) || h.ports.iter().any(|p| p.port == 554 || p.port == 1883)).count();
-                let nav_items = [
-                    (Tab::Map, format!("Network Map ({})", self.cached_data.hosts.len())),
-                    (Tab::Ports, format!("Ports & Hosts ({})", total_ports)),
-                    (Tab::CustomPorts, format!("Port Builder ({})", self.cached_data.custom_ports.len())),
-                    (Tab::CamerasIot, format!("Cameras & IoT ({})", cam_iot_cnt)),
-                    (Tab::Cables, format!("Cable Log ({})", self.cached_data.cables.len())),
-                    (Tab::Diagnostics, "Diagnostics".to_string()),
-                    (Tab::Logs, format!("Activity Log ({})", self.cached_data.logs.len())),
+                let groups = [
+                    ("DISCOVERY", vec![
+                        (Tab::Map, "Network Map", self.cached_data.hosts.len()),
+                        (Tab::Ports, "Ports & Hosts", total_ports),
+                        (Tab::CamerasIot, "Cameras & IoT", cam_iot_cnt),
+                    ]),
+                    ("PHYSICAL LAYER", vec![
+                        (Tab::Cables, "Cable Log", self.cached_data.cables.len()),
+                        (Tab::CustomPorts, "Port Builder", self.cached_data.custom_ports.len()),
+                    ]),
+                    ("DIAGNOSTICS", vec![
+                        (Tab::Diagnostics, "Security & Ping", 0),
+                        (Tab::Logs, "Activity Log", self.cached_data.logs.len()),
+                    ]),
                 ];
 
-                for (t, label) in nav_items {
-                    let selected = self.tab == t;
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(190.0, 36.0), Sense::click());
-                    if resp.clicked() {
-                        self.tab = t;
+                for (group_title, items) in groups {
+                    ui.label(RichText::new(group_title).size(10.0).strong().color(Color32::from_rgb(100, 116, 139)));
+                    ui.add_space(4.0);
+                    for (t, label, count) in items {
+                        let selected = self.tab == t;
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(196.0, 34.0), Sense::click());
+                        if resp.clicked() {
+                            self.tab = t;
+                        }
+                        let bg = if selected {
+                            Color32::from_rgb(27, 36, 50)
+                        } else if resp.hovered() {
+                            Color32::from_rgb(20, 26, 36)
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+                        ui.painter().rect_filled(rect, 8.0, bg);
+                        if selected {
+                            let bar = Rect::from_min_size(rect.min + Vec2::new(0.0, 6.0), Vec2::new(3.0, rect.height() - 12.0));
+                            ui.painter().rect_filled(bar, 2.0, Color32::from_rgb(56, 189, 248));
+                        }
+                        ui.painter().text(
+                            Pos2::new(rect.left() + 14.0, rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            label,
+                            FontId::proportional(13.0),
+                            if selected { Color32::WHITE } else { Color32::LIGHT_GRAY },
+                        );
+                        if count > 0 {
+                            ui.painter().text(
+                                Pos2::new(rect.right() - 12.0, rect.center().y),
+                                egui::Align2::RIGHT_CENTER,
+                                count.to_string(),
+                                FontId::monospace(10.5),
+                                if selected { ACCENT_CYAN } else { Color32::from_rgb(100, 116, 139) },
+                            );
+                        }
+                        ui.add_space(2.0);
                     }
-                    let bg = if selected {
-                        Color32::from_rgb(27, 36, 50)
-                    } else if resp.hovered() {
-                        Color32::from_rgb(20, 26, 36)
-                    } else {
-                        Color32::TRANSPARENT
-                    };
-                    ui.painter().rect_filled(rect, 8.0, bg);
-                    if selected {
-                        let bar = Rect::from_min_size(rect.min + Vec2::new(0.0, 6.0), Vec2::new(3.0, rect.height() - 12.0));
-                        ui.painter().rect_filled(bar, 2.0, Color32::from_rgb(56, 189, 248));
-                    }
-                    ui.painter().text(
-                        Pos2::new(rect.left() + 14.0, rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        label,
-                        FontId::proportional(13.0),
-                        if selected { Color32::WHITE } else { Color32::LIGHT_GRAY },
-                    );
-                    ui.add_space(3.0);
+                    ui.add_space(8.0);
                 }
 
                 ui.add_space(10.0);
@@ -966,6 +1002,16 @@ impl WireTraceApp {
 
             let painter = cols[0].painter_at(rect);
             painter.rect_filled(rect, 10.0, Color32::from_rgb(10, 14, 20));
+            let dot_col = Color32::from_rgb(24, 32, 46);
+            let mut gx = rect.left() + 16.0;
+            while gx < rect.right() {
+                let mut gy = rect.top() + 16.0;
+                while gy < rect.bottom() {
+                    painter.circle_filled(Pos2::new(gx, gy), 1.0, dot_col);
+                    gy += 24.0;
+                }
+                gx += 24.0;
+            }
             painter.rect_stroke(rect, 10.0, Stroke::new(1.0_f32, BORDER_SUBTLE), egui::StrokeKind::Inside);
 
             let filtered: Vec<_> = self
@@ -1972,14 +2018,16 @@ impl WireTraceApp {
 }
 
 fn stat_box(ui: &mut egui::Ui, label: &str, value: &str, col: Color32) {
-    egui::Frame::new()
+    let frame_resp = egui::Frame::new()
         .fill(BG_CARD)
         .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
         .corner_radius(CornerRadius::same(10))
-        .inner_margin(egui::Margin::symmetric(14, 8))
+        .inner_margin(egui::Margin::symmetric(14, 10))
         .show(ui, |ui| {
-            ui.set_min_width(110.0);
-            ui.label(RichText::new(label).size(10.5).color(Color32::GRAY));
-            ui.label(RichText::new(value).monospace().strong().size(18.0).color(col));
+            ui.set_min_width(120.0);
+            ui.label(RichText::new(label).size(10.5).color(Color32::from_rgb(148, 163, 184)));
+            ui.label(RichText::new(value).monospace().strong().size(20.0).color(col));
         });
+    let bar = Rect::from_min_size(frame_resp.response.rect.min + Vec2::new(0.0, 8.0), Vec2::new(3.0, frame_resp.response.rect.height() - 16.0));
+    ui.painter().rect_filled(bar, 2.0, col);
 }

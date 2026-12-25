@@ -54,19 +54,28 @@ impl TracerState {
     }
 }
 
-async fn tcp_reachable_1000ms(ip_str: &str, ports: &[u16]) -> bool {
+async fn tcp_reachable_fast(ip_str: &str, ports: &[u16]) -> bool {
     let Ok(ip) = ip_str.parse::<IpAddr>() else {
         return false;
     };
     let probe_ports: Vec<u16> = if ports.is_empty() {
         vec![80, 443, 445, 22, 135, 3389]
     } else {
-        ports.iter().copied().take(3).collect()
+        ports.iter().copied().take(2).collect()
     };
 
+    let mut set = tokio::task::JoinSet::new();
     for p in probe_ports {
         let addr = SocketAddr::new(ip, p);
-        if let Ok(Ok(_)) = tokio::time::timeout(Duration::from_millis(1000), TcpStream::connect(addr)).await {
+        set.spawn(async move {
+            tokio::time::timeout(Duration::from_millis(350), TcpStream::connect(addr))
+                .await
+                .map(|r| r.is_ok())
+                .unwrap_or(false)
+        });
+    }
+    while let Some(res) = set.join_next().await {
+        if matches!(res, Ok(true)) {
             return true;
         }
     }
@@ -75,17 +84,17 @@ async fn tcp_reachable_1000ms(ip_str: &str, ports: &[u16]) -> bool {
 
 fn miss_threshold(dt: &DeviceType) -> u32 {
     match dt {
-        DeviceType::Phone | DeviceType::TV | DeviceType::SmartHome => 6,
-        _ => 4,
+        DeviceType::Phone | DeviceType::TV | DeviceType::SmartHome => 4,
+        _ => 3,
     }
 }
 
 pub async fn start_tracer_loop(store: Store, tracer: TracerState) {
     let mut states: HashMap<String, HostTraceState> = HashMap::new();
-    let sem = Arc::new(Semaphore::new(16));
+    let sem = Arc::new(Semaphore::new(32));
 
     loop {
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
         if !tracer.is_enabled() {
             states.clear();
             continue;
@@ -116,29 +125,41 @@ pub async fn start_tracer_loop(store: Store, tracer: TracerState) {
             };
             handles.push(tokio::spawn(async move {
                 let _permit = permit;
-                let tcp_ok = tcp_reachable_1000ms(&ip, &ports).await;
+                let tcp_ok = tcp_reachable_fast(&ip, &ports).await;
                 (ip, mac, hostname, dt, tcp_ok)
             }));
         }
 
         let mut probe_results = Vec::with_capacity(handles.len());
+        let mut any_tcp_miss = false;
         for h in handles {
             if let Ok(res) = h.await {
+                if !res.4 {
+                    any_tcp_miss = true;
+                }
                 probe_results.push(res);
             }
         }
 
-        let arp_now = tokio::task::spawn_blocking(scanner::read_arp_table)
-            .await
-            .unwrap_or_default();
+        let arp_now = if any_tcp_miss {
+            tokio::task::spawn_blocking(scanner::read_arp_table)
+                .await
+                .unwrap_or_default()
+        } else {
+            HashMap::new()
+        };
         let now = Instant::now();
 
         for (ip, mac, hostname, dt, tcp_ok) in probe_results {
-            let arp_ok = arp_now.contains_key(&ip)
-                || mac
-                    .as_deref()
-                    .map(|m| arp_now.values().any(|am| am.eq_ignore_ascii_case(m)))
-                    .unwrap_or(false);
+            let arp_ok = if tcp_ok {
+                false
+            } else {
+                arp_now.contains_key(&ip)
+                    || mac
+                        .as_deref()
+                        .map(|m| arp_now.values().any(|am| am.eq_ignore_ascii_case(m)))
+                        .unwrap_or(false)
+            };
             let reachable = tcp_ok || arp_ok;
             let key = mac.clone().unwrap_or_else(|| ip.clone());
 

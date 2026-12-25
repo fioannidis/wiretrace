@@ -420,7 +420,7 @@ pub async fn run_subnet_scan(
         .await;
 
     let arp_before = read_arp_table();
-    let sem = Arc::new(Semaphore::new(64));
+    let sem = Arc::new(Semaphore::new(192));
     let custom_profiles = { store.data.read().await.custom_ports.clone() };
     let mut discovery_ports: Vec<u16> = vec![80, 443, 22, 445, 135, 3389, 53, 8080, 5000, 9100, 554, 1883];
     for prof in &custom_profiles {
@@ -433,6 +433,8 @@ pub async fn run_subnet_scan(
         }
     }
 
+    let ssdp_fut = tokio::spawn(fingerprint::discover_ssdp_and_mdns());
+
     let mut handles = Vec::with_capacity(ips.len());
     for ip in ips {
         let Ok(permit) = sem.clone().acquire_owned().await else {
@@ -443,7 +445,7 @@ pub async fn run_subnet_scan(
             let _permit = permit;
             let mut set = tokio::task::JoinSet::new();
             for p in ports {
-                set.spawn(probe_tcp_port(IpAddr::V4(ip), p, 240, false));
+                set.spawn(probe_tcp_port(IpAddr::V4(ip), p, 160, false));
             }
             let mut found_ports = Vec::new();
             let mut best_latency: Option<u64> = None;
@@ -462,13 +464,15 @@ pub async fn run_subnet_scan(
         if let Ok((ip, found_ports, best_latency)) = h.await {
             raw_results.push((ip, found_ports, best_latency));
         }
-        let mut st = status.write().await;
-        st.progress = (idx + 1) as u32;
-        st.message = format!("Probed {}/{} IPs", idx + 1, total);
+        if idx % 16 == 0 || idx + 1 == total as usize {
+            let mut st = status.write().await;
+            st.progress = (idx + 1) as u32;
+            st.message = format!("Probed {}/{} IPs", idx + 1, total);
+        }
     }
 
     let arp_after = read_arp_table();
-    let ssdp_map = fingerprint::discover_ssdp_and_mdns().await;
+    let ssdp_map = ssdp_fut.await.unwrap_or_default();
 
     let mut discovered = Vec::new();
     for (ip, found_ports, best_latency) in raw_results {
@@ -481,28 +485,16 @@ pub async fn run_subnet_scan(
     let discovered_count = discovered.len() as u32;
     let now = Utc::now().to_rfc3339();
 
-    let fp_sem = Arc::new(Semaphore::new(16));
-    let mut fp_handles = Vec::with_capacity(discovered.len());
+    let mut fingerprinted = Vec::with_capacity(discovered.len());
+    let mut enrich_targets = Vec::with_capacity(discovered.len());
     for (ip, mut found_ports, best_latency) in discovered {
         let ip_str = ip.to_string();
         apply_custom_profiles(&ip_str, &mut found_ports, &custom_profiles);
         let mac = arp_after.get(&ip_str).cloned().or_else(|| arp_before.get(&ip_str).cloned());
-        let ssdp_hint = ssdp_map.get(&ip_str).cloned();
-        let Ok(permit) = fp_sem.clone().acquire_owned().await else {
-            continue;
-        };
-        fp_handles.push(tokio::spawn(async move {
-            let _permit = permit;
-            let fp = fingerprint::identify_device(&ip_str, mac.as_deref(), &found_ports, ssdp_hint.as_ref(), true).await;
-            (ip_str, mac, found_ports, best_latency, fp)
-        }));
-    }
-
-    let mut fingerprinted = Vec::with_capacity(fp_handles.len());
-    for fh in fp_handles {
-        if let Ok(item) = fh.await {
-            fingerprinted.push(item);
-        }
+        let ssdp_hint = ssdp_map.get(&ip_str);
+        let fp = fingerprint::identify_device(&ip_str, mac.as_deref(), &found_ports, ssdp_hint, false).await;
+        enrich_targets.push((ip_str.clone(), mac.clone(), found_ports.clone()));
+        fingerprinted.push((ip_str, mac, found_ports, best_latency, fp));
     }
 
     {
@@ -584,6 +576,41 @@ pub async fn run_subnet_scan(
     }
     store.save().await;
     store.record_snapshot().await;
+
+    let enrich_store = store.clone();
+    tokio::spawn(async move {
+        let bg_sem = Arc::new(Semaphore::new(12));
+        let mut tasks = Vec::with_capacity(enrich_targets.len());
+        for (ip_str, mac, ports) in enrich_targets {
+            let Ok(permit) = bg_sem.clone().acquire_owned().await else { continue; };
+            tasks.push(tokio::spawn(async move {
+                let _permit = permit;
+                let fp = fingerprint::identify_device(&ip_str, mac.as_deref(), &ports, None, true).await;
+                (ip_str, fp)
+            }));
+        }
+        let mut updates = Vec::new();
+        for t in tasks {
+            if let Ok(u) = t.await {
+                updates.push(u);
+            }
+        }
+        if !updates.is_empty() {
+            let mut guard = enrich_store.data.write().await;
+            for (ip_str, fp) in updates {
+                if let Some(h) = guard.hosts.iter_mut().find(|x| x.ip == ip_str) {
+                    if fp.hostname.is_some() { h.hostname = fp.hostname; }
+                    if !h.manual_override {
+                        if fp.os_guess.is_some() { h.os_guess = fp.os_guess; }
+                        if fp.friendly_name.is_some() { h.friendly_name = fp.friendly_name; }
+                        h.confidence = fp.confidence.max(h.confidence);
+                        h.identity_clues = fp.clues;
+                    }
+                }
+            }
+        }
+        enrich_store.save().await;
+    });
 
     {
         let mut st = status.write().await;

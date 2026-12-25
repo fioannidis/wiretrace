@@ -1,11 +1,15 @@
+use crate::models::DeviceType;
 use crate::scanner;
 use crate::store::Store;
 use axum::extract::ws::{Message, WebSocket};
 use serde::Serialize;
 use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tokio::sync::broadcast;
+use std::time::{Duration, Instant};
+use tokio::net::TcpStream;
+use tokio::sync::{broadcast, Semaphore};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct TraceEvent {
@@ -13,7 +17,17 @@ pub struct TraceEvent {
     pub ip: String,
     pub mac: Option<String>,
     pub hostname: Option<String>,
+    pub device_type: String,
+    pub miss_count: u32,
     pub timestamp: String,
+}
+
+#[derive(Clone)]
+pub struct HostTraceState {
+    pub online: bool,
+    pub miss_count: u32,
+    pub last_seen: Instant,
+    pub last_alert_ts: Option<Instant>,
 }
 
 #[derive(Clone)]
@@ -40,53 +54,138 @@ impl TracerState {
     }
 }
 
+async fn tcp_reachable_1000ms(ip_str: &str, ports: &[u16]) -> bool {
+    let Ok(ip) = ip_str.parse::<IpAddr>() else {
+        return false;
+    };
+    let probe_ports: Vec<u16> = if ports.is_empty() {
+        vec![80, 443, 445, 22, 135, 3389]
+    } else {
+        ports.iter().copied().take(3).collect()
+    };
+
+    for p in probe_ports {
+        let addr = SocketAddr::new(ip, p);
+        if let Ok(Ok(_)) = tokio::time::timeout(Duration::from_millis(1000), TcpStream::connect(addr)).await {
+            return true;
+        }
+    }
+    false
+}
+
+fn miss_threshold(dt: &DeviceType) -> u32 {
+    match dt {
+        DeviceType::Phone | DeviceType::TV | DeviceType::SmartHome => 6,
+        _ => 4,
+    }
+}
+
 pub async fn start_tracer_loop(store: Store, tracer: TracerState) {
-    let mut prev_online: HashMap<String, bool> = HashMap::new();
+    let mut states: HashMap<String, HostTraceState> = HashMap::new();
+    let sem = Arc::new(Semaphore::new(16));
+
     loop {
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
         if !tracer.is_enabled() {
-            prev_online.clear();
+            states.clear();
             continue;
         }
 
-        let hosts: Vec<(String, Option<String>, Option<String>, Option<u16>, bool)> = {
+        let hosts: Vec<(String, Option<String>, Option<String>, DeviceType, Vec<u16>)> = {
             let guard = store.data.read().await;
             guard
                 .hosts
                 .iter()
-                .filter(|h| h.online || prev_online.get(&h.ip).copied().unwrap_or(false))
+                .filter(|h| h.online)
                 .map(|h| {
                     (
                         h.ip.clone(),
                         h.mac.clone(),
-                        h.hostname.clone(),
-                        h.ports.first().map(|p| p.port),
-                        h.online,
+                        h.friendly_name.clone().or_else(|| h.hostname.clone()),
+                        h.device_type.clone(),
+                        h.ports.iter().map(|p| p.port).collect(),
                     )
                 })
                 .collect()
         };
 
-        let arp = scanner::read_arp_table();
         let mut handles = Vec::with_capacity(hosts.len());
-        for (ip, mac, hostname, port, was_online) in hosts {
-            let in_arp = arp.contains_key(&ip);
+        for (ip, mac, hostname, dt, ports) in hosts {
+            let Ok(permit) = sem.clone().acquire_owned().await else {
+                continue;
+            };
             handles.push(tokio::spawn(async move {
-                let tcp_ok = matches!(scanner::ping_once(&ip, port).await, Ok((true, _, _)));
-                let now_online = tcp_ok || in_arp;
-                (ip, mac, hostname, was_online, now_online)
+                let _permit = permit;
+                let tcp_ok = tcp_reachable_1000ms(&ip, &ports).await;
+                (ip, mac, hostname, dt, tcp_ok)
             }));
         }
 
+        let mut probe_results = Vec::with_capacity(handles.len());
         for h in handles {
-            if let Ok((ip, mac, hostname, was_online, now_online)) = h.await {
-                let prev = prev_online.insert(ip.clone(), now_online).unwrap_or(was_online);
-                if prev && !now_online {
+            if let Ok(res) = h.await {
+                probe_results.push(res);
+            }
+        }
+
+        let arp_now = tokio::task::spawn_blocking(scanner::read_arp_table)
+            .await
+            .unwrap_or_default();
+        let now = Instant::now();
+
+        for (ip, mac, hostname, dt, tcp_ok) in probe_results {
+            let arp_ok = arp_now.contains_key(&ip)
+                || mac
+                    .as_deref()
+                    .map(|m| arp_now.values().any(|am| am.eq_ignore_ascii_case(m)))
+                    .unwrap_or(false);
+            let reachable = tcp_ok || arp_ok;
+            let key = mac.clone().unwrap_or_else(|| ip.clone());
+
+            let entry = states.entry(key).or_insert(HostTraceState {
+                online: true,
+                miss_count: 0,
+                last_seen: now,
+                last_alert_ts: None,
+            });
+
+            if reachable {
+                let was_offline = !entry.online;
+                entry.online = true;
+                entry.miss_count = 0;
+                entry.last_seen = now;
+                if was_offline {
+                    let ev = TraceEvent {
+                        event: "HOST_BACK_ONLINE".to_string(),
+                        ip: ip.clone(),
+                        mac: mac.clone(),
+                        hostname: hostname.clone(),
+                        device_type: dt.as_label().to_string(),
+                        miss_count: 0,
+                        timestamp: chrono::Utc::now().to_rfc3339(),
+                    };
+                    if let Ok(json) = serde_json::to_string(&ev) {
+                        let _ = tracer.tx.send(json);
+                    }
+                }
+            } else {
+                entry.miss_count = entry.miss_count.saturating_add(1);
+                let threshold = miss_threshold(&dt);
+                let cooldown_ok = entry
+                    .last_alert_ts
+                    .map(|t| now.duration_since(t) >= Duration::from_secs(15))
+                    .unwrap_or(true);
+
+                if entry.miss_count >= threshold && entry.online && cooldown_ok {
+                    entry.online = false;
+                    entry.last_alert_ts = Some(now);
                     let ev = TraceEvent {
                         event: "DROP_DETECTED".to_string(),
                         ip: ip.clone(),
                         mac: mac.clone(),
                         hostname: hostname.clone(),
+                        device_type: dt.as_label().to_string(),
+                        miss_count: entry.miss_count,
                         timestamp: chrono::Utc::now().to_rfc3339(),
                     };
                     if let Ok(json) = serde_json::to_string(&ev) {
@@ -96,7 +195,12 @@ pub async fn start_tracer_loop(store: Store, tracer: TracerState) {
                         .add_log(
                             "cable",
                             "warn",
-                            format!("Trace DROP_DETECTED: {} ({})", ip, mac.as_deref().unwrap_or("unknown MAC")),
+                            format!(
+                                "Trace DROP_DETECTED: {} ({}) [{} misses]",
+                                ip,
+                                mac.as_deref().unwrap_or("unknown MAC"),
+                                entry.miss_count
+                            ),
                             Some(ip),
                         )
                         .await;

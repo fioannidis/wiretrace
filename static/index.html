@@ -602,8 +602,13 @@
             if (m.event === 'DROP_DETECTED') {
               state.lastDrop = m;
               if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
-              document.getElementById('dropInfo').textContent = `${m.ip} (${m.mac || 'No MAC'})`;
+              document.getElementById('dropInfo').textContent = `${m.ip} (${m.mac || 'No MAC'}) · ${m.device_type || ''} · ${m.miss_count || 4} misses`;
               document.getElementById('dropFlash').classList.add('open');
+            } else if (m.event === 'HOST_BACK_ONLINE') {
+              if (state.lastDrop && state.lastDrop.ip === m.ip) {
+                document.getElementById('dropFlash').classList.remove('open');
+                toast('Host back online: ' + m.ip);
+              }
             }
           } catch {}
         };

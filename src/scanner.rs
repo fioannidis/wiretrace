@@ -439,52 +439,70 @@ pub async fn run_subnet_scan(
             continue;
         };
         let ports = discovery_ports.clone();
-        let arp_has = arp_before.contains_key(&ip.to_string());
         handles.push(tokio::spawn(async move {
             let _permit = permit;
+            let mut set = tokio::task::JoinSet::new();
+            for p in ports {
+                set.spawn(probe_tcp_port(IpAddr::V4(ip), p, 240, false));
+            }
             let mut found_ports = Vec::new();
             let mut best_latency: Option<u64> = None;
-
-            let mut port_futs = Vec::new();
-            for p in ports {
-                port_futs.push(probe_tcp_port(IpAddr::V4(ip), p, 260, false));
-            }
-            for fut in port_futs {
-                if let Some(info) = fut.await {
+            while let Some(res) = set.join_next().await {
+                if let Ok(Some(info)) = res {
                     best_latency = Some(best_latency.map_or(info.latency_ms, |b| b.min(info.latency_ms)));
                     found_ports.push(info);
                 }
             }
-
-            (ip, found_ports, best_latency, arp_has)
+            (ip, found_ports, best_latency)
         }));
     }
 
-    let mut discovered = Vec::new();
+    let mut raw_results = Vec::with_capacity(total as usize);
     for (idx, h) in handles.into_iter().enumerate() {
-        if let Ok((ip, found_ports, best_latency, arp_has)) = h.await {
-            if !found_ports.is_empty() || arp_has {
-                discovered.push((ip, found_ports, best_latency));
-            }
+        if let Ok((ip, found_ports, best_latency)) = h.await {
+            raw_results.push((ip, found_ports, best_latency));
         }
         let mut st = status.write().await;
         st.progress = (idx + 1) as u32;
-        st.message = format!("Scanned {}/{} IPs ({} live)", idx + 1, total, discovered.len());
+        st.message = format!("Probed {}/{} IPs", idx + 1, total);
     }
 
     let arp_after = read_arp_table();
     let ssdp_map = fingerprint::discover_ssdp_and_mdns().await;
+
+    let mut discovered = Vec::new();
+    for (ip, found_ports, best_latency) in raw_results {
+        let ip_s = ip.to_string();
+        if !found_ports.is_empty() || arp_after.contains_key(&ip_s) || arp_before.contains_key(&ip_s) {
+            discovered.push((ip, found_ports, best_latency));
+        }
+    }
+
     let discovered_count = discovered.len() as u32;
     let now = Utc::now().to_rfc3339();
 
-    let mut fingerprinted = Vec::with_capacity(discovered.len());
+    let fp_sem = Arc::new(Semaphore::new(16));
+    let mut fp_handles = Vec::with_capacity(discovered.len());
     for (ip, mut found_ports, best_latency) in discovered {
         let ip_str = ip.to_string();
         apply_custom_profiles(&ip_str, &mut found_ports, &custom_profiles);
         let mac = arp_after.get(&ip_str).cloned().or_else(|| arp_before.get(&ip_str).cloned());
-        let ssdp_hint = ssdp_map.get(&ip_str);
-        let fp = fingerprint::identify_device(&ip_str, mac.as_deref(), &found_ports, ssdp_hint, true).await;
-        fingerprinted.push((ip_str, mac, found_ports, best_latency, fp));
+        let ssdp_hint = ssdp_map.get(&ip_str).cloned();
+        let Ok(permit) = fp_sem.clone().acquire_owned().await else {
+            continue;
+        };
+        fp_handles.push(tokio::spawn(async move {
+            let _permit = permit;
+            let fp = fingerprint::identify_device(&ip_str, mac.as_deref(), &found_ports, ssdp_hint.as_ref(), true).await;
+            (ip_str, mac, found_ports, best_latency, fp)
+        }));
+    }
+
+    let mut fingerprinted = Vec::with_capacity(fp_handles.len());
+    for fh in fp_handles {
+        if let Ok(item) = fh.await {
+            fingerprinted.push(item);
+        }
     }
 
     {

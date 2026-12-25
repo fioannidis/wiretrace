@@ -79,9 +79,10 @@ fn main() {
 
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("WireTrace — Network Mapper & UT683KIT")
-            .with_inner_size([1320.0, 820.0])
-            .with_min_inner_size([920.0, 600.0])
+            .with_title("WireTrace")
+            .with_inner_size([430.0, 420.0])
+            .with_min_inner_size([400.0, 390.0])
+            .with_resizable(false)
             .with_icon(Arc::new(icon)),
         ..Default::default()
     };

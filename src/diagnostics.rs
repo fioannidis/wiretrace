@@ -140,6 +140,7 @@ pub async fn run_traceroute(target_ip: &str) -> Result<Vec<TraceHop>, String> {
     Ok(hops)
 }
 
+#[allow(dead_code)]
 pub fn host_matches_filter(h: &HostRecord, query: &str) -> bool {
     let q = query.trim().to_ascii_lowercase();
     if q.is_empty() {

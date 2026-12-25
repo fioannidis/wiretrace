@@ -1,4 +1,5 @@
 use crate::crypto;
+use crate::diagnostics::{self, SecurityAlert};
 use crate::models::{
     CableRun, CustomPortProfile, DeviceType, MonitorStatus, ScanStatus, Wiremap,
 };
@@ -34,6 +35,7 @@ pub struct LanServerState {
     pub monitor_status: Arc<RwLock<MonitorStatus>>,
     pub tls: Arc<TlsState>,
     pub tracer: TracerState,
+    pub diag: Arc<RwLock<SecurityAlert>>,
 }
 
 #[derive(Deserialize)]
@@ -123,6 +125,17 @@ struct HostOverrideReq {
 }
 
 #[derive(Deserialize)]
+struct TrustReq {
+    trusted: bool,
+    intruder: bool,
+}
+
+#[derive(Deserialize)]
+struct TracerouteReq {
+    ip: String,
+}
+
+#[derive(Deserialize)]
 struct GithubReq {
     repo: String,
 }
@@ -154,7 +167,10 @@ fn core_api_routes() -> Router<LanServerState> {
         .route("/api/monitor/toggle", post(post_monitor_toggle))
         .route("/api/hosts/:ip", delete(delete_host))
         .route("/api/hosts/:ip/watch", post(toggle_host_watch))
+        .route("/api/hosts/:ip/trust", post(post_host_trust))
         .route("/api/hosts/:ip/override", post(post_host_override))
+        .route("/api/diagnostics", get(get_diagnostics))
+        .route("/api/traceroute", post(post_traceroute))
         .route("/api/github/check", post(post_github_check))
         .route("/api/github/publish", post(post_github_publish))
         .route("/api/cables", post(upsert_cable))
@@ -863,6 +879,52 @@ async fn delete_custom_port(
         StatusCode::OK
     } else {
         StatusCode::NOT_FOUND
+    }
+}
+
+async fn post_host_trust(
+    State(state): State<LanServerState>,
+    Path(ip): Path<String>,
+    Json(req): Json<TrustReq>,
+) -> impl IntoResponse {
+    let mut found = false;
+    {
+        let mut guard = state.store.data.write().await;
+        let mac_opt = guard.hosts.iter().find(|h| h.ip == ip).and_then(|h| h.mac.clone());
+        if let Some(m) = &mac_opt {
+            if req.trusted {
+                if !guard.trusted_macs.iter().any(|x| x.eq_ignore_ascii_case(m)) {
+                    guard.trusted_macs.push(m.clone());
+                }
+            } else {
+                guard.trusted_macs.retain(|x| !x.eq_ignore_ascii_case(m));
+            }
+        }
+        if let Some(h) = guard.hosts.iter_mut().find(|x| x.ip == ip) {
+            h.trusted = req.trusted;
+            h.intruder = req.intruder;
+            if req.trusted || req.intruder {
+                h.is_new = false;
+            }
+            found = true;
+        }
+    }
+    if found {
+        state.store.save().await;
+        (StatusCode::OK, Json(serde_json::json!({ "ok": true })))
+    } else {
+        (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Host not found" })))
+    }
+}
+
+async fn get_diagnostics(State(state): State<LanServerState>) -> impl IntoResponse {
+    Json(state.diag.read().await.clone())
+}
+
+async fn post_traceroute(Json(req): Json<TracerouteReq>) -> impl IntoResponse {
+    match diagnostics::run_traceroute(&req.ip).await {
+        Ok(hops) => (StatusCode::OK, Json(serde_json::to_value(hops).unwrap_or_default())),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))),
     }
 }
 

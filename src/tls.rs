@@ -58,7 +58,10 @@ impl TlsState {
 
 fn generate_pin_and_token() -> (String, String) {
     let mut rng = OsRng;
-    let pin = format!("{:06}", rng.gen_range(0..1_000_000u32));
+    let pin = std::env::var("WIRETRACE_PIN")
+        .ok()
+        .filter(|p| p.len() >= 4 && p.len() <= 12)
+        .unwrap_or_else(|| format!("{:06}", rng.gen_range(0..1_000_000u32)));
     let token: String = (0..32)
         .map(|_| format!("{:02x}", rng.gen::<u8>()))
         .collect();
@@ -214,4 +217,23 @@ pub async fn stop_https_lan(tls: Arc<TlsState>, store: Store) -> HttpsStatus {
         .await;
 
     snapshot
+}
+
+pub async fn set_access_pin(tls: Arc<TlsState>, new_pin: String) -> Result<String, String> {
+    let trimmed = new_pin.trim().to_string();
+    if trimmed.len() < 4 || trimmed.len() > 12 || !trimmed.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err("PIN must be 4-12 alphanumeric characters".to_string());
+    }
+    {
+        let mut auth = tls.auth.lock().await;
+        auth.pin = trimmed.clone();
+        auth.attempts_by_ip.clear();
+    }
+    {
+        let mut st = tls.status.write().await;
+        if st.active {
+            st.access_pin = Some(trimmed.clone());
+        }
+    }
+    Ok(trimmed)
 }

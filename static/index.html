@@ -196,6 +196,16 @@
   </header>
 
   <main class="content">
+    <div id="scanBar" class="card" style="display:none; margin-bottom:12px; padding:12px 14px; border-color:var(--cyan);">
+      <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:6px;">
+        <strong style="color:var(--cyan);">Scanning...</strong>
+        <span id="scanText" class="mono">0/0</span>
+      </div>
+      <div style="height:6px; background:#090C10; border-radius:99px; overflow:hidden;">
+        <div id="scanFill" style="height:100%; width:0%; background:var(--cyan); transition:width 0.2s;"></div>
+      </div>
+    </div>
+
     <section id="v-devices" class="view active">
       <input id="searchBox" class="search-input" type="text" placeholder="Search name, IP, MAC, port..." oninput="renderDevices()" />
       <div class="chips">
@@ -208,6 +218,13 @@
     </section>
 
     <section id="v-map" class="view">
+      <div class="card" style="display:flex; flex-direction:column; gap:8px;">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <strong style="font-size:13px; color:var(--cyan);">Time-Machine Diff</strong>
+          <span id="tmLabel" class="mono" style="font-size:11.5px; color:var(--sec);">Live</span>
+        </div>
+        <input id="tmSlider" type="range" min="0" max="0" value="0" oninput="onTmSlide()" style="width:100%; accent-color:var(--cyan);" />
+      </div>
       <div id="mapTree" style="display:flex; flex-direction:column; gap:12px;"></div>
     </section>
 
@@ -229,12 +246,27 @@
 
     <section id="v-tools" class="view">
       <div class="card" style="display:flex; flex-direction:column; gap:10px;">
-        <strong>Network &amp; Cable Tools</strong>
+        <strong>Diagnostics &amp; Security</strong>
+        <div id="diagStatus" class="mono" style="font-size:12px; color:var(--emerald);">Checking gateway ARP &amp; WAN jitter...</div>
+        <div style="display:flex; gap:8px;">
+          <input id="trIp" class="search-input mono" style="padding:10px;" value="1.1.1.1" />
+          <button class="btn-block btn-cyan" style="width:130px;" onclick="runTraceroute()">Traceroute</button>
+        </div>
+        <div id="trOut" class="mono" style="font-size:11.5px; color:var(--sec);"></div>
+        <button id="wdBtn" class="btn-block" onclick="toggleWatchdog()">Watchdog (20s): Off</button>
         <button class="btn-block btn-cyan" onclick="runSpeedAudit()">Run Ghost Cable Speed Audit</button>
         <a class="btn-block btn-primary" href="/api/export/blueprint" target="_blank">Print Network Blueprint (PDF)</a>
-        <a class="btn-block" href="/api/export/html" download>Export Static HTML Blueprint</a>
         <a class="btn-block" href="/api/export/csv/hosts" download>Export Hosts CSV</a>
         <a class="btn-block" href="/api/export/csv/cables" download>Export Cables CSV</a>
+      </div>
+      <div class="card" style="display:flex; flex-direction:column; gap:10px;">
+        <strong>UT683KIT Cable Logbook (1-8 + G)</strong>
+        <input id="cblCode" class="search-input mono" style="padding:10px;" placeholder="CBL-001" />
+        <input id="cblOrig" class="search-input" style="padding:10px;" placeholder="Origin (Rack A / PP1)" />
+        <input id="cblDest" class="search-input" style="padding:10px;" placeholder="Destination (Room / Jack)" />
+        <div id="pinRow" style="display:grid; grid-template-columns:repeat(9,1fr); gap:4px;"></div>
+        <button class="btn-block btn-primary" onclick="quickSaveCable()">Save Cable Run</button>
+        <div id="cablesList" style="display:flex; flex-direction:column; gap:6px;"></div>
       </div>
       <div class="card" style="display:flex; flex-direction:column; gap:10px;">
         <strong>Custom Port Nicknames</strong>
@@ -246,16 +278,11 @@
         <div id="cpList" style="display:flex; flex-direction:column; gap:6px;"></div>
       </div>
       <div class="card" style="display:flex; flex-direction:column; gap:10px;">
-        <strong>Quick UT683KIT Cable Log</strong>
-        <input id="cblCode" class="search-input mono" style="padding:10px;" placeholder="CBL-001" />
-        <input id="cblOrig" class="search-input" style="padding:10px;" placeholder="Origin (Rack A / PP1)" />
-        <input id="cblDest" class="search-input" style="padding:10px;" placeholder="Destination (Room / Jack)" />
-        <button class="btn-block btn-primary" onclick="quickSaveCable()">Save 8+G Pass Cable</button>
-      </div>
-      <div class="card" style="display:flex; flex-direction:column; gap:10px;">
         <strong>Encrypted .wtrace Vault</strong>
         <input id="wtPass" type="password" class="search-input" style="padding:10px;" placeholder="Password (min 4 chars)" />
         <button class="btn-block" onclick="downloadWtrace()">Download Encrypted .wtrace</button>
+        <textarea id="wtImport" rows="2" class="search-input" style="padding:10px;" placeholder="Paste .wtrace base64 to import..."></textarea>
+        <button class="btn-block btn-cyan" onclick="importWtrace()">Decrypt &amp; Import</button>
       </div>
     </section>
   </main>
@@ -308,7 +335,8 @@
   <div id="toast" class="toast"></div>
 
   <script>
-    const state = { hosts: [], cables: [], interfaces: [], subnet: '192.168.2.0/24', chip: 'all', trace: false, ws: null, lastDrop: null };
+    const state = { hosts: [], cables: [], custom_ports: [], interfaces: [], snapshots: [], diff: null, subnet: '192.168.2.0/24', chip: 'all', trace: false, ws: null, lastDrop: null, pins: Array(9).fill('pass'), pingTimer: null };
+    const PIN_CYCLE = ['pass','open','short','cross','untested'];
     function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
     function toast(m) {
       const t = document.getElementById('toast');
@@ -343,9 +371,15 @@
       state.subnet = j.data.last_subnet || state.interfaces[0]?.suggested_cidr || '192.168.2.0/24';
       document.getElementById('subnetPill').textContent = state.subnet;
       document.getElementById('countPill').textContent = state.hosts.length;
+      const wdBtn = document.getElementById('wdBtn');
+      if (wdBtn) wdBtn.textContent = j.monitor_status?.active ? 'Watchdog (20s): Active' : 'Watchdog (20s): Off';
       renderDevices();
       renderMap();
       renderCustomPorts();
+      renderCablesList();
+      renderPins();
+      loadDiagnostics();
+      loadSnapshots();
     }
     function goTab(name, btn) {
       document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
@@ -414,9 +448,21 @@
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
           ${web ? `<a class="btn-block btn-cyan" href="${esc(web.launch_url)}" target="_blank">Open Web UI</a>` : ''}
           ${ssh ? `<button class="btn-block" onclick="copy('ssh ${esc(h.ip)}')">Copy SSH</button>` : ''}
+          <button class="btn-block btn-primary" onclick="scanHostPorts('${esc(h.ip)}')">Scan Ports</button>
+          <button class="btn-block" onclick="startLivePing('${esc(h.ip)}')">Live Ping</button>
           ${h.mac ? `<button class="btn-block" onclick="wake('${esc(h.mac)}')">Wake (WoL)</button>` : ''}
           <button class="btn-block" onclick="pulse('${esc(h.ip)}')">Pulse LED</button>
+          <button class="btn-block" onclick="setTrust('${esc(h.ip)}', true, false)">Trust</button>
+          <button class="btn-block" style="color:var(--crimson);" onclick="setTrust('${esc(h.ip)}', false, true)">Flag Intruder</button>
         </div>
+        <div id="livePingBox" class="mono" style="font-size:12px; color:var(--emerald);"></div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+          <input id="ovName" class="search-input" style="padding:8px;" value="${esc(h.friendly_name || '')}" placeholder="Custom Name" />
+          <select id="ovType" class="search-input" style="padding:8px;">
+            ${['Router','Switch','PC','Server','NAS','Camera','SmartHome','Printer','Phone','TV','Unknown'].map(t => `<option ${h.device_type===t?'selected':''}>${t}</option>`).join('')}
+          </select>
+        </div>
+        <button class="btn-block" onclick="saveOverride('${esc(h.ip)}')">Save Identity Override</button>
         <div style="font-size:12px; font-weight:700; color:var(--sec);">Why was this identified?</div>
         <div style="display:flex; flex-wrap:wrap; gap:6px;">
           ${(h.identity_clues || []).map(c => `<span class="badge b-cyan">${esc(c)}</span>`).join('') || '<span class="badge">Basic Probe</span>'}
@@ -425,11 +471,119 @@
       `;
       document.getElementById('sheetWrap').classList.add('open');
     }
-    function closeSheet() { document.getElementById('sheetWrap').classList.remove('open'); }
+    function closeSheet() {
+      document.getElementById('sheetWrap').classList.remove('open');
+      clearTimeout(state.pingTimer);
+    }
     async function sweepNow() {
       await fetch('/api/scan/subnet', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cidr: state.subnet }) });
       toast('Sweeping ' + state.subnet);
-      setTimeout(loadState, 2200);
+      pollScan();
+    }
+    async function scanHostPorts(ip) {
+      await fetch('/api/scan/ports', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ip, preset: 'standard' }) });
+      toast('Scanning ports on ' + ip);
+      pollScan();
+    }
+    async function pollScan() {
+      const bar = document.getElementById('scanBar');
+      const txt = document.getElementById('scanText');
+      const fill = document.getElementById('scanFill');
+      const tick = async () => {
+        const s = await (await fetch('/api/scan/status')).json();
+        if (s.running) {
+          bar.style.display = 'block';
+          const pct = s.total > 0 ? Math.round((s.progress / s.total) * 100) : 0;
+          txt.textContent = s.message || (pct + '%');
+          fill.style.width = pct + '%';
+          setTimeout(tick, 450);
+        } else {
+          bar.style.display = 'none';
+          loadState();
+        }
+      };
+      setTimeout(tick, 300);
+    }
+    async function startLivePing(ip) {
+      clearTimeout(state.pingTimer);
+      const box = document.getElementById('livePingBox');
+      const samples = [];
+      const probe = async () => {
+        if (!document.getElementById('sheetWrap').classList.contains('open')) return;
+        const j = await (await fetch('/api/ping', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ip }) })).json();
+        samples.push(j.online ? (j.latency_ms ?? 1) : null);
+        if (samples.length > 15) samples.shift();
+        const ok = samples.filter(v => v !== null);
+        const avg = ok.length ? Math.round(ok.reduce((a,b)=>a+b,0)/ok.length) : '—';
+        box.textContent = `Ping ${ip}: ${ok.length}/${samples.length} ok · avg ${avg}ms`;
+        state.pingTimer = setTimeout(probe, 750);
+      };
+      probe();
+    }
+    async function setTrust(ip, trusted, intruder) {
+      await fetch('/api/hosts/' + encodeURIComponent(ip) + '/trust', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trusted, intruder }) });
+      toast(intruder ? 'Flagged Intruder' : 'Marked Trusted');
+      loadState();
+    }
+    async function saveOverride(ip) {
+      await fetch('/api/hosts/' + encodeURIComponent(ip) + '/override', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ friendly_name: document.getElementById('ovName').value, device_type: document.getElementById('ovType').value })
+      });
+      toast('Saved Override'); loadState();
+    }
+    async function loadDiagnostics() {
+      const r = await fetch('/api/diagnostics');
+      if (!r.ok) return;
+      const d = await r.json();
+      const el = document.getElementById('diagStatus');
+      el.style.color = d.arp_spoof_detected ? 'var(--crimson)' : 'var(--emerald)';
+      el.textContent = `${d.message || 'ARP OK'} · WAN Jitter ${d.wan_jitter_ms.toFixed(1)}ms · Loss ${d.wan_loss_pct.toFixed(0)}%`;
+    }
+    async function runTraceroute() {
+      const ip = document.getElementById('trIp').value.trim();
+      const el = document.getElementById('trOut');
+      el.textContent = 'Tracing...';
+      const r = await fetch('/api/traceroute', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ip }) });
+      const hops = await r.json();
+      el.innerHTML = Array.isArray(hops) ? hops.map(h => `<div>${h.hop}. ${esc(h.ip)} (${esc(h.rtt)})</div>`).join('') : esc(hops.error || 'Failed');
+    }
+    async function toggleWatchdog() { await fetch('/api/monitor/toggle', { method: 'POST' }); loadState(); }
+    async function loadSnapshots() {
+      const r = await fetch('/api/snapshots');
+      if (!r.ok) return;
+      state.snapshots = await r.json();
+      const s = document.getElementById('tmSlider');
+      if (s) { s.max = Math.max(0, state.snapshots.length - 1); s.value = s.max; }
+    }
+    async function onTmSlide() {
+      const idx = parseInt(document.getElementById('tmSlider').value, 10);
+      if (state.snapshots.length < 2 || idx === state.snapshots.length - 1) {
+        document.getElementById('tmLabel').textContent = 'Live'; return;
+      }
+      const f = state.snapshots[idx].timestamp;
+      const t = state.snapshots[state.snapshots.length - 1].timestamp;
+      const d = await (await fetch(`/api/diff?from=${encodeURIComponent(f)}&to=${encodeURIComponent(t)}`)).json();
+      document.getElementById('tmLabel').textContent = `+${d.added.length} / ~${d.changed.length} / -${d.removed.length}`;
+    }
+    function renderPins() {
+      const el = document.getElementById('pinRow');
+      if (!el) return;
+      const lbls = ['1','2','3','4','5','6','7','8','G'];
+      el.innerHTML = lbls.map((l, i) => `<button type="button" onclick="cyclePin(${i})" style="padding:8px 2px;border-radius:6px;background:${state.pins[i]==='pass'?'rgba(16,185,129,0.2)':state.pins[i]==='open'?'rgba(239,68,68,0.2)':'#090C10'};border:1px solid var(--border);font-family:var(--mono);font-size:11px;">${l}<br>${state.pins[i][0].toUpperCase()}</button>`).join('');
+    }
+    function cyclePin(i) { state.pins[i] = PIN_CYCLE[(PIN_CYCLE.indexOf(state.pins[i])+1)%PIN_CYCLE.length]; renderPins(); }
+    function renderCablesList() {
+      const el = document.getElementById('cablesList');
+      if (!el) return;
+      el.innerHTML = state.cables.map(c => `<div style="display:flex;justify-content:space-between;padding:8px;background:#090C10;border-radius:8px;"><span><strong class="mono">${esc(c.cable_code)}</strong> ${esc(c.origin)}→${esc(c.destination)}</span><button style="color:var(--crimson);" onclick="delCable('${esc(c.id)}')">Del</button></div>`).join('');
+    }
+    async function delCable(id) { await fetch('/api/cables/' + encodeURIComponent(id), { method: 'DELETE' }); loadState(); }
+    async function importWtrace() {
+      const password = document.getElementById('wtPass').value;
+      const payload_b64 = document.getElementById('wtImport').value.trim();
+      const r = await fetch('/api/import/wtrace', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ payload_b64, password }) });
+      if (r.ok) { toast('Imported .wtrace'); loadState(); } else toast('Import failed');
     }
     async function wake(mac) { await fetch('/api/wol', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mac }) }); toast('Sent WoL'); }
     async function pulse(ip) { await fetch('/api/pulse', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ip }) }); toast('Sent LED pulse'); }
@@ -477,7 +631,7 @@
           origin: document.getElementById('cblOrig').value.trim() || 'Rack A',
           destination: document.getElementById('cblDest').value.trim() || 'Jack 1',
           port_flash_verified: true,
-          wiremap: { pins: Array(9).fill('pass') }
+          wiremap: { pins: state.pins }
         })
       });
       toast('Saved Cable'); loadState();

@@ -15,10 +15,10 @@ use std::sync::Arc;
 use tokio::runtime::Runtime;
 use tokio::sync::RwLock;
 
-const BG_APP: Color32 = Color32::from_rgb(20, 22, 26);
-const BG_CARD: Color32 = Color32::from_rgb(29, 32, 38);
-const BORDER_SUBTLE: Color32 = Color32::from_rgb(46, 51, 61);
-const ACCENT_BLUE: Color32 = Color32::from_rgb(59, 130, 246);
+const BG_APP: Color32 = Color32::from_rgb(12, 14, 18);
+const BG_CARD: Color32 = Color32::from_rgb(20, 24, 32);
+const BORDER_SUBTLE: Color32 = Color32::from_rgb(38, 46, 61);
+const ACCENT_BLUE: Color32 = Color32::from_rgb(255, 90, 31);
 const ACCENT_EMERALD: Color32 = Color32::from_rgb(16, 185, 129);
 
 pub fn install_fonts(ctx: &egui::Context) {

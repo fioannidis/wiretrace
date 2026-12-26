@@ -1,15 +1,16 @@
 use crate::diagnostics::SecurityAlert;
 use crate::models::{HttpsStatus, MonitorStatus, NetworkInterfaceInfo, ScanStatus};
 use crate::scanner;
+use crate::security_audit::{self, SecurityAuditReport};
 use crate::server::{build_lan_router, LanServerState};
 use crate::store::Store;
 use crate::tls::{set_access_pin, start_https_lan, stop_https_lan, TlsState};
-use crate::tracer::TracerState;
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Pos2, Rect, RichText,
     Sense, Stroke, Vec2,
 };
 use qrcode::{Color as QrColor, QrCode};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::runtime::Runtime;
 use tokio::sync::RwLock;
@@ -51,10 +52,11 @@ pub struct WireTraceApp {
     scan_status: Arc<RwLock<ScanStatus>>,
     monitor_status: Arc<RwLock<MonitorStatus>>,
     tls: Arc<TlsState>,
-    tracer: TracerState,
     diag_state: Arc<RwLock<SecurityAlert>>,
 
     cached_https: HttpsStatus,
+    cached_audit: Option<SecurityAuditReport>,
+    audit_running: Arc<AtomicBool>,
     interfaces: Vec<NetworkInterfaceInfo>,
     selected_iface_idx: usize,
     pin_input: String,
@@ -70,7 +72,6 @@ impl WireTraceApp {
         scan_status: Arc<RwLock<ScanStatus>>,
         monitor_status: Arc<RwLock<MonitorStatus>>,
         tls: Arc<TlsState>,
-        tracer: TracerState,
         diag_state: Arc<RwLock<SecurityAlert>>,
     ) -> Self {
         let interfaces = scanner::detect_interfaces();
@@ -82,9 +83,10 @@ impl WireTraceApp {
             scan_status,
             monitor_status,
             tls,
-            tracer,
             diag_state,
             cached_https: HttpsStatus::default(),
+            cached_audit: None,
+            audit_running: Arc::new(AtomicBool::new(false)),
             interfaces,
             selected_iface_idx: 0,
             pin_input: String::new(),
@@ -100,13 +102,25 @@ impl WireTraceApp {
         self.toast_msg = Some((msg.into(), std::time::Instant::now()));
     }
 
+    fn run_audit(&mut self) {
+        if self.audit_running.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let store = self.store.clone();
+        let flag = self.audit_running.clone();
+        self.rt.spawn(async move {
+            let _ = security_audit::run_security_audit(&store).await;
+            flag.store(false, Ordering::SeqCst);
+        });
+        self.toast("Running LAN security audit...");
+    }
+
     fn start_server(&mut self) {
         let state = LanServerState {
             store: self.store.clone(),
             scan_status: self.scan_status.clone(),
             monitor_status: self.monitor_status.clone(),
             tls: self.tls.clone(),
-            tracer: self.tracer.clone(),
             diag: self.diag_state.clone(),
         };
         let router = build_lan_router(state);
@@ -241,6 +255,9 @@ impl eframe::App for WireTraceApp {
                 }
             }
         }
+        if let Ok(g) = self.store.data.try_read() {
+            self.cached_audit = g.last_security_audit.clone();
+        }
 
         ctx.request_repaint_after(std::time::Duration::from_millis(350));
 
@@ -270,6 +287,19 @@ impl eframe::App for WireTraceApp {
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(RichText::new("WireTrace").strong().size(13.5).color(Color32::LIGHT_GRAY));
+                        if let Some(rep) = &self.cached_audit {
+                            let grade_color = match rep.subnet_grade.as_str() {
+                                "A" | "B" => ACCENT_EMERALD,
+                                "C" => Color32::from_rgb(245, 158, 11),
+                                _ => Color32::from_rgb(239, 68, 68),
+                            };
+                            ui.label(
+                                RichText::new(format!("Grade {} ({})", rep.subnet_grade, rep.subnet_score))
+                                    .size(11.5)
+                                    .strong()
+                                    .color(grade_color),
+                            );
+                        }
                     });
                 });
 
@@ -362,7 +392,7 @@ impl eframe::App for WireTraceApp {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("Access PIN").strong().size(13.0).color(Color32::LIGHT_GRAY));
-                            ui.add(egui::TextEdit::singleline(&mut self.pin_input).desired_width(110.0).font(egui::FontId::monospace(14.0)));
+                            ui.add(egui::TextEdit::singleline(&mut self.pin_input).desired_width(82.0).font(egui::FontId::monospace(14.0)));
                             if ui.button("Set PIN").clicked() {
                                 self.apply_pin();
                             }
@@ -370,6 +400,10 @@ impl eframe::App for WireTraceApp {
                                 let ps = "Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile -Command \"netsh advfirewall firewall delete rule name=\\\"WireTrace HTTPS LAN\\\" 2>$null; netsh advfirewall firewall add rule name=\\\"WireTrace HTTPS LAN\\\" dir=in action=allow protocol=TCP localport=8443\"'";
                                 let _ = crate::cmd_util::silent_command("powershell").args(["-NoProfile", "-Command", ps]).spawn();
                                 self.toast("Approve UAC prompt for TCP 8443");
+                            }
+                            let auditing = self.audit_running.load(Ordering::SeqCst);
+                            if ui.add_enabled(!auditing, egui::Button::new(if auditing { "Auditing..." } else { "Audit" })).clicked() {
+                                self.run_audit();
                             }
                         });
                     });

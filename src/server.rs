@@ -5,13 +5,13 @@ use crate::models::{
 };
 use crate::qr::{get_cable_qr, pair_cable_endpoint, PairCableReq};
 use crate::scanner;
+use crate::security_audit;
 use crate::speed_check;
 use crate::store::Store;
 use crate::tls::TlsState;
-use crate::tracer::{handle_trace_ws, TracerState};
 use axum::{
     body::Body,
-    extract::{DefaultBodyLimit, Extension, Path, Query, Request, State, WebSocketUpgrade},
+    extract::{DefaultBodyLimit, Extension, Path, Query, Request, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
@@ -34,7 +34,6 @@ pub struct LanServerState {
     pub scan_status: Arc<RwLock<ScanStatus>>,
     pub monitor_status: Arc<RwLock<MonitorStatus>>,
     pub tls: Arc<TlsState>,
-    pub tracer: TracerState,
     pub diag: Arc<RwLock<SecurityAlert>>,
 }
 
@@ -190,8 +189,8 @@ fn core_api_routes() -> Router<LanServerState> {
         .route("/api/speed-check", post(post_speed_check))
         .route("/api/snapshots", get(get_snapshots))
         .route("/api/diff", get(get_diff))
-        .route("/api/trace/toggle", post(post_trace_toggle))
-        .route("/ws/trace", get(ws_trace))
+        .route("/api/security/audit", post(post_security_audit))
+        .route("/api/security/report", get(get_security_report))
 }
 
 pub fn build_lan_router(state: LanServerState) -> Router {
@@ -749,31 +748,35 @@ async fn get_diff(
     }
 }
 
-async fn post_trace_toggle(State(state): State<LanServerState>) -> impl IntoResponse {
-    let next = !state.tracer.is_enabled();
-    state.tracer.set_enabled(next);
-    state
-        .store
-        .add_log(
-            "cable",
-            "info",
-            if next {
-                "Trace Mode enabled (1s Unplug-to-Find polling)"
-            } else {
-                "Trace Mode disabled"
-            },
-            None,
-        )
-        .await;
-    Json(serde_json::json!({ "enabled": next }))
+async fn post_security_audit(State(state): State<LanServerState>) -> impl IntoResponse {
+    let report = security_audit::run_security_audit(&state.store).await;
+    Json(report)
 }
 
-async fn ws_trace(
-    ws: WebSocketUpgrade,
-    State(state): State<LanServerState>,
-) -> impl IntoResponse {
-    let tracer = state.tracer.clone();
-    ws.on_upgrade(move |socket| handle_trace_ws(socket, tracer))
+async fn get_security_report(State(state): State<LanServerState>) -> impl IntoResponse {
+    let existing = {
+        let guard = state.store.data.read().await;
+        guard.last_security_audit.clone()
+    };
+    match existing {
+        Some(rep) => Json(rep).into_response(),
+        None => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "generated_at": "",
+                "subnet_score": 100,
+                "subnet_grade": "A",
+                "critical_count": 0,
+                "high_count": 0,
+                "medium_count": 0,
+                "low_count": 0,
+                "info_count": 0,
+                "device_scores": [],
+                "findings": []
+            })),
+        )
+            .into_response(),
+    }
 }
 
 async fn get_qr_route(

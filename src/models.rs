@@ -260,6 +260,8 @@ pub struct AppData {
     pub trusted_macs: Vec<String>,
     #[serde(default)]
     pub baseline_gateway_mac: Option<String>,
+    #[serde(default)]
+    pub last_security_audit: Option<crate::security_audit::SecurityAuditReport>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

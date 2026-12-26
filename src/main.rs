@@ -7,11 +7,11 @@ mod fingerprint;
 mod models;
 mod qr;
 mod scanner;
+mod security_audit;
 mod server;
 mod speed_check;
 mod store;
 mod tls;
-mod tracer;
 mod ui_app;
 
 use models::{MonitorStatus, ScanStatus};
@@ -46,19 +46,15 @@ fn main() {
         last_run: None,
     }));
     let tls = TlsState::new();
-    let tracer = tracer::TracerState::new();
     let diag = Arc::new(RwLock::new(diagnostics::SecurityAlert::default()));
 
     {
         let st = store.clone();
         let mon = monitor_status.clone();
-        let tr = tracer.clone();
         let dg = diag.clone();
         rt.spawn(async move {
             st.add_log("system", "info", "WireTrace native desktop engine started", None)
                 .await;
-            let st2 = st.clone();
-            tokio::spawn(tracer::start_tracer_loop(st2, tr));
             let st3 = st.clone();
             tokio::spawn(async move {
                 loop {
@@ -92,7 +88,6 @@ fn main() {
     let app_scan = scan_status.clone();
     let app_mon = monitor_status.clone();
     let app_tls = tls.clone();
-    let app_tracer = tracer.clone();
     let app_diag = diag.clone();
 
     let _ = eframe::run_native(
@@ -106,7 +101,6 @@ fn main() {
                 app_scan,
                 app_mon,
                 app_tls,
-                app_tracer,
                 app_diag,
             )))
         }),

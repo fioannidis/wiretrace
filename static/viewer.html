@@ -64,6 +64,15 @@
   </div>
 
   <div class="panel">
+    <h2>Security Findings Summary</h2>
+    <div id="secSummary" class="meta" style="margin-bottom:10px;"></div>
+    <table>
+      <thead><tr><th>Severity</th><th>Host / Port</th><th>Finding</th><th>Evidence</th><th>Remediation</th></tr></thead>
+      <tbody id="secBody"></tbody>
+    </table>
+  </div>
+
+  <div class="panel">
     <h2>Host &amp; Custom Port Inventory</h2>
     <table>
       <thead><tr><th>IP Address</th><th>Name / Type</th><th>MAC / Vendor</th><th>OS</th><th>Open Ports</th></tr></thead>
@@ -148,6 +157,26 @@
         <div class="qr-pair"><div>${q.svg_a}</div><div>${q.svg_b}</div></div>
       </div>
     `).join('');
+
+    const sec = DATA.last_security_audit;
+    if (sec && sec.generated_at) {
+      document.getElementById('secSummary').textContent =
+        `Subnet Grade: ${esc(sec.subnet_grade)} (${sec.subnet_score}/100) · Critical: ${sec.critical_count} · High: ${sec.high_count} · Medium: ${sec.medium_count} · Low: ${sec.low_count} · Audited ${new Date(sec.generated_at).toLocaleString()}`;
+      document.getElementById('secBody').innerHTML = (sec.findings || []).length
+        ? sec.findings.map(f => `
+          <tr>
+            <td><span class="pill">${esc(f.severity)}</span></td>
+            <td class="mono">${esc(f.ip)}${f.port ? ':' + esc(f.port) : ''}</td>
+            <td><strong>${esc(f.title)}</strong></td>
+            <td>${esc(f.evidence)}</td>
+            <td>${esc(f.remediation)}</td>
+          </tr>
+        `).join('')
+        : '<tr><td colspan="5">No security issues detected.</td></tr>';
+    } else {
+      document.getElementById('secSummary').textContent = 'No security audit has been run yet. Run Security Audit from WireTrace to populate findings.';
+      document.getElementById('secBody').innerHTML = '<tr><td colspan="5">Not audited yet.</td></tr>';
+    }
   </script>
 </body>
 </html>

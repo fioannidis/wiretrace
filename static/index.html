@@ -228,22 +228,34 @@
       <div id="mapTree" style="display:flex; flex-direction:column; gap:12px;"></div>
     </section>
 
-    <section id="v-trace" class="view">
-      <div class="card trace-hero">
-        <div style="font-size:18px; font-weight:800;">Unplug-to-Find Cable Tracer</div>
-        <p style="color:var(--sec); font-size:13px;">Enable Trace Mode, then unplug any patch cable. Your phone will flash and vibrate with the exact host &amp; MAC.</p>
-        <button id="traceToggleBtn" class="trace-big-btn" onclick="toggleTrace()">Enable Trace Mode</button>
-        <div id="traceHint" class="mono" style="font-size:12px; color:var(--cyan);"></div>
-        <div id="traceFeed" class="mono" style="width:100%; text-align:left; font-size:11.5px; color:var(--sec);"></div>
-      </div>
-      <div class="card" style="display:flex; flex-direction:column; gap:10px;">
-        <strong>Quick QR Sticker</strong>
-        <div style="display:flex; gap:8px;">
-          <input id="qrInput" class="search-input mono" style="padding:10px;" value="CBL-001" />
-          <button class="btn-block btn-cyan" style="width:110px;" onclick="loadQr()">Show QR</button>
+    <section id="v-security" class="view">
+      <div class="card" style="display:flex; flex-direction:column; gap:12px;">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <div>
+            <div style="font-size:17px; font-weight:800;">LAN Security Auditor</div>
+            <div id="secTimestamp" style="font-size:11.5px; color:var(--sec);">Safe, read-only checks on your network</div>
+          </div>
+          <div id="secGradeBox" style="width:52px; height:52px; border-radius:14px; display:flex; flex-direction:column; align-items:center; justify-content:center; background:rgba(16,185,129,0.14); border:1px solid var(--emerald);">
+            <strong id="secGrade" style="font-size:22px; line-height:1;">A</strong>
+            <span id="secScore" class="mono" style="font-size:10px; color:var(--sec);">100</span>
+          </div>
         </div>
-        <div id="qrBox" style="display:grid; grid-template-columns:1fr 1fr; gap:10px;"></div>
+        <div id="secCounts" style="display:grid; grid-template-columns:repeat(4,1fr); gap:8px; text-align:center;">
+          <div style="background:#090C10; padding:8px; border-radius:10px;"><div id="cntCrit" style="font-weight:800; color:var(--crimson);">0</div><div style="font-size:10px; color:var(--sec);">Critical</div></div>
+          <div style="background:#090C10; padding:8px; border-radius:10px;"><div id="cntHigh" style="font-weight:800; color:#F97316;">0</div><div style="font-size:10px; color:var(--sec);">High</div></div>
+          <div style="background:#090C10; padding:8px; border-radius:10px;"><div id="cntMed" style="font-weight:800; color:var(--amber);">0</div><div style="font-size:10px; color:var(--sec);">Medium</div></div>
+          <div style="background:#090C10; padding:8px; border-radius:10px;"><div id="cntLow" style="font-weight:800; color:var(--cyan);">0</div><div style="font-size:10px; color:var(--sec);">Low</div></div>
+        </div>
+        <button id="auditBtn" class="btn-block btn-primary" onclick="runSecurityAudit()">Run Security Audit</button>
       </div>
+      <div class="chips">
+        <button class="chip active" onclick="setSecFilter('all', this)">All</button>
+        <button class="chip" onclick="setSecFilter('Critical', this)">Critical</button>
+        <button class="chip" onclick="setSecFilter('High', this)">High</button>
+        <button class="chip" onclick="setSecFilter('Medium', this)">Medium</button>
+        <button class="chip" onclick="setSecFilter('Low', this)">Low</button>
+      </div>
+      <div id="secFindings" style="display:flex; flex-direction:column; gap:10px;"></div>
     </section>
 
     <section id="v-tools" class="view">
@@ -298,9 +310,9 @@
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><path d="M12 7v5M12 12l-7 5M12 12l7 5"/></svg>
       <span>Map</span>
     </button>
-    <button class="tab-btn" onclick="goTab('trace', this)">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
-      <span>Trace</span>
+    <button class="tab-btn" onclick="goTab('security', this)">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+      <span>Security</span>
     </button>
     <button class="tab-btn" onclick="goTab('tools', this)">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -311,14 +323,6 @@
   <!-- Slide-Up Device Sheet -->
   <div id="sheetWrap" class="sheet-backdrop" onclick="if(event.target===this) closeSheet()">
     <div id="sheetBody" class="sheet"></div>
-  </div>
-
-  <!-- Full-Screen Drop Alert -->
-  <div id="dropFlash" class="drop-flash">
-    <div style="font-size:24px; font-weight:900;">CABLE UNPLUGGED</div>
-    <div id="dropInfo" class="mono" style="font-size:16px;"></div>
-    <button class="btn-block" style="max-width:260px; background:#000;" onclick="labelDrop()">Label This Cable</button>
-    <button class="btn-block" style="max-width:260px;" onclick="document.getElementById('dropFlash').classList.remove('open')">Dismiss</button>
   </div>
 
   <!-- PIN Gate -->
@@ -337,7 +341,7 @@
   <div id="toast" class="toast"></div>
 
   <script>
-    const state = { hosts: [], cables: [], custom_ports: [], interfaces: [], snapshots: [], diff: null, subnet: '192.168.2.0/24', chip: 'all', trace: false, ws: null, lastDrop: null, pins: Array(9).fill('pass'), pingTimer: null };
+    const state = { hosts: [], cables: [], custom_ports: [], interfaces: [], snapshots: [], diff: null, audit: null, secFilter: 'all', subnet: '192.168.2.0/24', chip: 'all', pins: Array(9).fill('pass'), pingTimer: null };
     const PIN_CYCLE = ['pass','open','short','cross','untested'];
     function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
     function toast(m) {
@@ -370,6 +374,7 @@
       state.cables = j.data.cables || [];
       state.custom_ports = j.data.custom_ports || [];
       state.interfaces = j.interfaces || [];
+      state.audit = j.data.last_security_audit || null;
       state.subnet = j.data.last_subnet || state.interfaces[0]?.suggested_cidr || '192.168.2.0/24';
       document.getElementById('subnetPill').textContent = state.subnet;
       document.getElementById('countPill').textContent = state.hosts.length;
@@ -377,6 +382,7 @@
       if (wdBtn) wdBtn.textContent = j.monitor_status?.active ? 'Watchdog (20s): Active' : 'Watchdog (20s): Off';
       renderDevices();
       renderMap();
+      renderSecurity();
       renderCustomPorts();
       renderCablesList();
       renderPins();
@@ -395,6 +401,12 @@
       btn.classList.add('active');
       renderDevices();
     }
+    function gradeBadge(ip) {
+      const ds = state.audit?.device_scores?.find(d => d.ip === ip);
+      if (!ds) return '';
+      const cls = ['A','B'].includes(ds.grade) ? 'b-green' : ds.grade === 'C' ? 'b-amber' : 'b-red';
+      return `<span class="badge ${cls}">Grade ${esc(ds.grade)}</span>`;
+    }
     function renderDevices() {
       const q = document.getElementById('searchBox').value.trim().toLowerCase();
       const list = state.hosts.filter(h => {
@@ -411,7 +423,10 @@
               <div class="dev-title">${esc(h.friendly_name || h.hostname || h.device_type)} • .${esc(h.ip.split('.').pop())}</div>
               <div class="dev-sub mono">${esc(h.ip)} · ${esc(h.vendor || h.device_type)}</div>
             </div>
-            ${h.is_new && !h.trusted ? '<span class="badge b-amber">NEW</span>' : `<span class="badge b-cyan">${h.confidence || 50}%</span>`}
+            <div style="display:flex; gap:6px; align-items:center;">
+              ${gradeBadge(h.ip)}
+              ${h.is_new && !h.trusted ? '<span class="badge b-amber">NEW</span>' : `<span class="badge b-cyan">${h.confidence || 50}%</span>`}
+            </div>
           </div>
           <div class="ports-wrap">
             ${(h.ports || []).slice(0, 5).map(p => `<span class="port-pill">${p.port} ${esc(p.service)}</span>`).join('')}
@@ -437,6 +452,7 @@
       if (!h) return;
       const web = (h.ports || []).find(p => p.launch_url && p.launch_url.startsWith('http'));
       const ssh = (h.ports || []).some(p => p.port === 22);
+      const secDev = state.audit?.device_scores?.find(d => d.ip === ip);
       document.getElementById('sheetBody').innerHTML = `
         <div style="width:40px; height:4px; border-radius:99px; background:#334155; margin:0 auto;"></div>
         <div class="dev-row">
@@ -444,7 +460,10 @@
             <div style="font-size:18px; font-weight:800;">${esc(h.friendly_name || h.hostname || h.device_type)}</div>
             <div class="mono" style="color:var(--cyan); font-size:13px;">${esc(h.ip)} · ${esc(h.os_guess || h.vendor || 'Unknown')}</div>
           </div>
-          <span class="badge b-green">${h.confidence || 50}%</span>
+          <div style="display:flex; gap:6px; align-items:center;">
+            ${gradeBadge(h.ip)}
+            <span class="badge b-green">${h.confidence || 50}%</span>
+          </div>
         </div>
         <div class="mono" style="font-size:12px; color:var(--sec);">MAC: ${esc(h.mac || '—')}</div>
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
@@ -469,6 +488,12 @@
         <div style="display:flex; flex-wrap:wrap; gap:6px;">
           ${(h.identity_clues || []).map(c => `<span class="badge b-cyan">${esc(c)}</span>`).join('') || '<span class="badge">Basic Probe</span>'}
         </div>
+        ${secDev && secDev.findings?.length ? `
+          <div style="font-size:12px; font-weight:700; color:var(--sec);">Security Findings (${secDev.score}/100)</div>
+          <div style="display:flex; flex-direction:column; gap:6px;">
+            ${secDev.findings.map(f => `<div style="background:#090C10; padding:10px; border-radius:10px; font-size:12px;"><strong>${esc(f.severity)}: ${esc(f.title)}</strong><div style="color:var(--sec); margin-top:4px;">${esc(f.remediation)}</div></div>`).join('')}
+          </div>
+        ` : ''}
         <button class="btn-block" onclick="closeSheet()">Close</button>
       `;
       document.getElementById('sheetWrap').classList.add('open');
@@ -589,53 +614,59 @@
     }
     async function wake(mac) { await fetch('/api/wol', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mac }) }); toast('Sent WoL'); }
     async function pulse(ip) { await fetch('/api/pulse', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ip }) }); toast('Sent LED pulse'); }
-    async function toggleTrace() {
-      if (!state.hosts.length) {
-        toast('Sweep network first so Trace Mode has hosts to watch');
-        await sweepNow();
-      }
-      const j = await (await fetch('/api/trace/toggle', { method: 'POST' })).json();
-      state.trace = !!j.enabled;
-      const b = document.getElementById('traceToggleBtn');
-      const hint = document.getElementById('traceHint');
-      b.classList.toggle('live', state.trace);
-      b.textContent = state.trace ? 'TRACE MODE: LIVE (Listening...)' : 'Enable Trace Mode';
-      hint.textContent = state.trace ? `Watching ${state.hosts.length} hosts every 450ms` : '';
-      if (state.trace && !state.ws) {
-        const p = location.protocol === 'https:' ? 'wss:' : 'ws:';
-        state.ws = new WebSocket(`${p}//${location.host}/ws/trace`);
-        state.ws.onmessage = ev => {
-          try {
-            const m = JSON.parse(ev.data);
-            const feed = document.getElementById('traceFeed');
-            if (m.event === 'DROP_DETECTED') {
-              state.lastDrop = m;
-              if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
-              document.getElementById('dropInfo').textContent = `${m.ip} (${m.mac || 'No MAC'}) · ${m.device_type || ''} · ${m.miss_count || 3} misses`;
-              document.getElementById('dropFlash').classList.add('open');
-              if (feed) feed.innerHTML = `<div style="color:var(--crimson);">▼ DROP: ${esc(m.ip)} (${esc(m.mac || '')})</div>` + feed.innerHTML;
-            } else if (m.event === 'HOST_BACK_ONLINE') {
-              if (feed) feed.innerHTML = `<div style="color:var(--emerald);">▲ UP: ${esc(m.ip)}</div>` + feed.innerHTML;
-              if (state.lastDrop && state.lastDrop.ip === m.ip) {
-                document.getElementById('dropFlash').classList.remove('open');
-                toast('Host back online: ' + m.ip);
-              }
-            }
-          } catch {}
-        };
+    async function runSecurityAudit() {
+      const btn = document.getElementById('auditBtn');
+      if (btn) { btn.disabled = true; btn.textContent = 'Auditing LAN...'; }
+      try {
+        const r = await fetch('/api/security/audit', { method: 'POST' });
+        if (r.ok) {
+          state.audit = await r.json();
+          renderSecurity();
+          renderDevices();
+          toast('Security audit complete: Grade ' + state.audit.subnet_grade);
+        }
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Run Security Audit'; }
       }
     }
-    function labelDrop() {
-      document.getElementById('dropFlash').classList.remove('open');
-      document.querySelectorAll('.tab-btn')[3].click();
+    function setSecFilter(sev, btn) {
+      state.secFilter = sev;
+      document.querySelectorAll('#v-security .chip').forEach(c => c.classList.remove('active'));
+      btn.classList.add('active');
+      renderSecurity();
     }
-    async function loadQr() {
-      const id = document.getElementById('qrInput').value.trim() || 'CBL-001';
-      const [a, b] = await Promise.all([
-        fetch(`/api/qr/${encodeURIComponent(id)}/A`).then(r => r.text()),
-        fetch(`/api/qr/${encodeURIComponent(id)}/B`).then(r => r.text())
-      ]);
-      document.getElementById('qrBox').innerHTML = `<div style="background:#fff;padding:8px;border-radius:10px;">${a}</div><div style="background:#fff;padding:8px;border-radius:10px;">${b}</div>`;
+    function renderSecurity() {
+      const rep = state.audit;
+      if (!rep || !rep.generated_at) {
+        document.getElementById('secFindings').innerHTML = '<div class="card" style="color:var(--sec);">Tap <strong>Run Security Audit</strong> to inspect open services, TLS certificates, exposed endpoints, and gateway integrity.</div>';
+        return;
+      }
+      document.getElementById('secGrade').textContent = rep.subnet_grade || 'A';
+      document.getElementById('secScore').textContent = `${rep.subnet_score}/100`;
+      const box = document.getElementById('secGradeBox');
+      const good = ['A','B'].includes(rep.subnet_grade);
+      const mid = rep.subnet_grade === 'C';
+      box.style.borderColor = good ? 'var(--emerald)' : mid ? 'var(--amber)' : 'var(--crimson)';
+      box.style.background = good ? 'rgba(16,185,129,0.14)' : mid ? 'rgba(245,158,11,0.14)' : 'rgba(239,68,68,0.14)';
+      document.getElementById('secTimestamp').textContent = 'Last audited ' + new Date(rep.generated_at).toLocaleString();
+      document.getElementById('cntCrit').textContent = rep.critical_count;
+      document.getElementById('cntHigh').textContent = rep.high_count;
+      document.getElementById('cntMed').textContent = rep.medium_count;
+      document.getElementById('cntLow').textContent = rep.low_count;
+      const list = (rep.findings || []).filter(f => state.secFilter === 'all' || f.severity === state.secFilter);
+      const sevClass = s => s === 'Critical' ? 'b-red' : s === 'High' || s === 'Medium' ? 'b-amber' : 'b-cyan';
+      document.getElementById('secFindings').innerHTML = list.map(f => `
+        <div class="card" style="display:flex; flex-direction:column; gap:8px;">
+          <div class="dev-row">
+            <strong>${esc(f.title)}</strong>
+            <span class="badge ${sevClass(f.severity)}">${esc(f.severity)}</span>
+          </div>
+          <div class="mono" style="font-size:12px; color:var(--cyan);">${esc(f.ip)}${f.port ? ':' + esc(f.port) : ''} · ${esc(f.evidence)}</div>
+          <div style="background:#090C10; padding:10px; border-radius:10px; font-size:12.5px; color:var(--sec);">
+            <strong style="color:var(--txt);">How to Fix:</strong> ${esc(f.remediation)}
+          </div>
+        </div>
+      `).join('') || '<div class="card" style="color:var(--emerald);">No findings for this severity filter.</div>';
     }
     async function runSpeedAudit() { await fetch('/api/speed-check', { method: 'POST' }); toast('Speed Audit complete'); loadState(); }
     async function quickSaveCable() {
